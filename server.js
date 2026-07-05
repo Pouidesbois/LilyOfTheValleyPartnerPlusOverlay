@@ -7,21 +7,6 @@ const fs = require('fs');
 const app = express();
 const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || '127.0.0.1';
-async function closeBrowser() {
-  if (browserInstance) {
-    try {
-      await browserInstance.close();
-    } catch (e) {
-      console.log('⚠️ Error while closing browser:', e.message);
-    }
-    browserInstance = null;
-  }
-
-  if (idleCheckInterval) {
-    clearInterval(idleCheckInterval);
-    idleCheckInterval = null;
-  }
-}
 
 // ============================================
 // SECURITY: Token Configuration
@@ -66,85 +51,60 @@ app.get('/overlay-simple.html', (req, res) => {
 });
 
 // ============================================
-// PERSISTENT BROWSER INSTANCE with auto-cleanup
+// FRESH BROWSER PER REQUEST (no shared instance)
 // ============================================
-let browserInstance = null;
-let cachedGoalData = { current: 0, total: 0, percentage: 0, lastUpdated: null };
-let lastBrowserUsage = Date.now();
-let idleCheckInterval = null;
+// Per-channel cache: channelName -> { current, total, percentage, lastUpdated }
+const cachedGoalDataByChannel = new Map();
 
-async function getBrowser() {
-  if (browserInstance) {
-    try {
-      // Test if browser is still alive
-      await browserInstance.version();
-      lastBrowserUsage = Date.now(); // Update last usage time
-      return browserInstance;
-    } catch (e) {
-      console.log('⚠️  Browser connection lost, relaunching...');
-      browserInstance = null;
-    }
-  }
-  
+function getCachedGoal(channelName) {
+  return cachedGoalDataByChannel.get(channelName) || { current: 0, total: 0, percentage: 0, lastUpdated: null };
+}
+
+function setCachedGoal(channelName, data) {
+  cachedGoalDataByChannel.set(channelName, data);
+}
+
+async function launchBrowser() {
+  return puppeteer.launch({
+    headless: 'new',
+    args: [
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-dev-shm-usage',
+      '--disable-gpu',
+      '--disable-software-rasterizer',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-extensions'
+    ]
+  });
+}
+
+// Closes a browser instance, falling back to killing the underlying
+// process if close() hangs or throws (prevents orphaned chrome processes).
+async function closeBrowserSafely(browser) {
+  if (!browser) return;
   try {
-    console.log('🚀 Launching persistent browser instance...');
-    browserInstance = await puppeteer.launch({
-      headless: 'new',
-      args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-        '--disable-gpu',
-        '--disable-software-rasterizer',
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--disable-extensions'
-      ]
-    });
-    
-    console.log('✅ Browser instance ready');
-    console.log('⏰ Browser will auto-close after 2 minutes of inactivity');
-    lastBrowserUsage = Date.now();
-    
-    // Start idle check if not already running
-    if (!idleCheckInterval) {
-      startIdleCheck();
+    await browser.close();
+  } catch (e) {
+    console.log('⚠️  browser.close() failed, force-killing process:', e.message);
+    try {
+      const proc = browser.process();
+      if (proc) proc.kill('SIGKILL');
+    } catch (killErr) {
+      console.log('⚠️  Failed to force-kill browser process:', killErr.message);
     }
-    
-    return browserInstance;
-  } catch (error) {
-    console.error('❌ Failed to launch browser:', error.message);
-    browserInstance = null;
-    throw error;
   }
 }
 
-// Auto-close browser if idle for 2 minutes
-function startIdleCheck() {
-  idleCheckInterval = setInterval(async () => {
-    if (browserInstance) {
-      const idleTime = Date.now() - lastBrowserUsage;
-      const twoMinutes = 2 * 60 * 1000;
-      
-      if (idleTime > twoMinutes) {
-        console.log('⏰ Browser idle for 2 minutes, closing to free memory...');
-        try {
-          await browserInstance.close();
-        } catch (e) {}
-        browserInstance = null;
-        console.log('✅ Browser closed and memory freed');
-      }
-    }
-  }, 30000); // Check every 30 seconds
-}
-
-// Scrape Twitch channel goal
+// Scrape Twitch channel goal - launches its own browser scoped to this call only
 async function scrapeGoal(channelName) {
+  let browser;
   let page;
   try {
     console.log(`📍 Starting scrape for channel: ${channelName}`);
-    
-    const browser = await getBrowser();
+
+    browser = await launchBrowser();
     page = await browser.newPage();
     
     // Set viewport and user agent
@@ -290,7 +250,7 @@ async function scrapeGoal(channelName) {
       return { found: false, method: 'none' };
     });
 
-    console.log(`📊 Scrape result:`, goalData);
+    console.log(`📊 Scrape result for ${channelName}:`, goalData);
     await page.close();
 
     if (goalData.found) {
@@ -307,25 +267,26 @@ async function scrapeGoal(channelName) {
     }
 
   } catch (error) {
-    console.error('❌ Scraping error:', error.message);
-	throw error;
-	} finally {
+    console.error(`❌ Scraping error for ${channelName}:`, error.message);
+    throw error;
+  } finally {
     if (page) {
       try {
         await page.close();
       } catch (e) {}
     }
-    await closeBrowser();
+    await closeBrowserSafely(browser);
   }
 }
 
 // Test endpoint
 app.get('/api/test/:channel', verifyToken, async (req, res) => {
   const channelName = req.params.channel;
+  let browser;
   let page;
-  
+
   try {
-    const browser = await getBrowser();
+    browser = await launchBrowser();
     page = await browser.newPage();
     await page.goto(`https://www.twitch.tv/${channelName}`, { waitUntil: 'domcontentloaded', timeout: 40000 });
     await page.waitForTimeout(2000);
@@ -339,60 +300,75 @@ app.get('/api/test/:channel', verifyToken, async (req, res) => {
       };
     });
 
-    await page.close();
     res.json(content);
   } catch (error) {
-    if (page) await page.close().catch(() => {});
     res.status(500).json({ error: error.message });
+  } finally {
+    if (page) {
+      try {
+        await page.close();
+      } catch (e) {}
+    }
+    await closeBrowserSafely(browser);
   }
 });
 
-// API endpoint
+// API endpoint - supports any channel, cached independently per channel
 app.get('/api/goal/:channel', verifyToken, async (req, res) => {
   const channelName = req.params.channel;
 
   try {
     const goalData = await scrapeGoal(channelName);
-    cachedGoalData = goalData;
-    res.json(goalData);
+    setCachedGoal(channelName, goalData);
+    res.json({ channel: channelName, ...goalData });
   } catch (error) {
     console.error(`Error scraping ${channelName}:`, error);
-    
-    if (cachedGoalData.lastUpdated) {
+
+    const cached = getCachedGoal(channelName);
+    if (cached.lastUpdated) {
       return res.json({
-        ...cachedGoalData,
+        channel: channelName,
+        ...cached,
         cached: true,
         error: 'Using cached data'
       });
     }
 
     res.status(500).json({
+      channel: channelName,
       error: 'Failed to fetch goal data',
       details: error.message
     });
   }
 });
 
+// List all cached channels at once (handy for a multi-channel overlay/dashboard)
+app.get('/api/goals', verifyToken, (req, res) => {
+  const result = {};
+  for (const [channel, data] of cachedGoalDataByChannel.entries()) {
+    result[channel] = data;
+  }
+  res.json(result);
+});
+
 // Health check
 app.get('/health', (req, res) => {
-  res.json({ status: 'ok', browser: browserInstance ? 'running' : 'stopped' });
+  res.json({
+    status: 'ok',
+    browserMode: 'fresh-per-request',
+    cachedChannels: Array.from(cachedGoalDataByChannel.keys())
+  });
 });
 
 // Start server
 app.listen(PORT, HOST, () => {
   console.log(`🎮 Twitch Goal Scraper running on http://${HOST}:${PORT}`);
-  console.log(`📊 Browser instance: PERSISTENT (stays open)`);
+  console.log(`📊 Browser mode: fresh instance per request (no shared state)`);
   console.log(`🔐 API Token protection: ENABLED`);
 });
 
 // Graceful shutdown
-process.on('SIGTERM', async () => {
+process.on('SIGTERM', () => {
   console.log('Shutting down gracefully...');
-  if (idleCheckInterval) {
-    clearInterval(idleCheckInterval);
-  }
-  if (browserInstance) {
-    await browserInstance.close();
-  }
   process.exit(0);
 });

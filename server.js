@@ -97,8 +97,28 @@ async function closeBrowserSafely(browser) {
   }
 }
 
+// ============================================
+// SCRAPE QUEUE - ensures only ONE browser is ever
+// open at a time, no matter how many overlays/clients
+// are polling concurrently. Prevents N simultaneous
+// Chrome processes from piling up RAM.
+// ============================================
+let scrapeQueueTail = Promise.resolve();
+
+function enqueueScrape(task) {
+  const result = scrapeQueueTail.then(task, task);
+  // Swallow errors here so one failed scrape doesn't jam the queue forever;
+  // the actual error still propagates to the caller via `result`.
+  scrapeQueueTail = result.catch(() => {});
+  return result;
+}
+
 // Scrape Twitch channel goal - launches its own browser scoped to this call only
 async function scrapeGoal(channelName) {
+  return enqueueScrape(() => scrapeGoalNow(channelName));
+}
+
+async function scrapeGoalNow(channelName) {
   let browser;
   let page;
   try {
@@ -282,34 +302,38 @@ async function scrapeGoal(channelName) {
 // Test endpoint
 app.get('/api/test/:channel', verifyToken, async (req, res) => {
   const channelName = req.params.channel;
-  let browser;
-  let page;
 
   try {
-    browser = await launchBrowser();
-    page = await browser.newPage();
-    await page.goto(`https://www.twitch.tv/${channelName}`, { waitUntil: 'domcontentloaded', timeout: 40000 });
-    await page.waitForTimeout(2000);
+    const content = await enqueueScrape(async () => {
+      let browser;
+      let page;
+      try {
+        browser = await launchBrowser();
+        page = await browser.newPage();
+        await page.goto(`https://www.twitch.tv/${channelName}`, { waitUntil: 'domcontentloaded', timeout: 40000 });
+        await page.waitForTimeout(2000);
 
-    const content = await page.evaluate(() => {
-      const allText = document.body.innerText;
-      return {
-        hasObjectifPlus: allText.includes('Objectif Plus'),
-        goalMatches: allText.match(/(\d+)\s*\/\s*(\d+)/g),
-        textPreview: allText.substring(0, 1000)
-      };
+        return page.evaluate(() => {
+          const allText = document.body.innerText;
+          return {
+            hasObjectifPlus: allText.includes('Objectif Plus'),
+            goalMatches: allText.match(/(\d+)\s*\/\s*(\d+)/g),
+            textPreview: allText.substring(0, 1000)
+          };
+        });
+      } finally {
+        if (page) {
+          try {
+            await page.close();
+          } catch (e) {}
+        }
+        await closeBrowserSafely(browser);
+      }
     });
 
     res.json(content);
   } catch (error) {
     res.status(500).json({ error: error.message });
-  } finally {
-    if (page) {
-      try {
-        await page.close();
-      } catch (e) {}
-    }
-    await closeBrowserSafely(browser);
   }
 });
 

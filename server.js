@@ -144,7 +144,7 @@ async function scrapeGoalNow(channelName) {
     try {
       await page.waitForFunction(() => {
         const text = document.body.innerText;
-        return text.includes('Objectif Plus') || text.includes('Concernant');
+        return text.includes('Objectif Plus') || text.includes('Plus Goal') || text.includes('Concernant');
       }, { timeout: 15000 });
       console.log(`✅ Found channel info panel`);
     } catch (e) {
@@ -174,11 +174,13 @@ async function scrapeGoalNow(channelName) {
       console.log('📋 Searching for goal...');
       console.log('   All number patterns found:', allText.match(/(\d+)\s*\/\s*(\d+)/g));
       
-      // Strategy 1: Find "Objectif Plus" section
-      const objectifIndex = allText.indexOf('Objectif Plus');
+      // Strategy 1: Find "Objectif Plus" (FR) or "Plus Goal" (EN) section
+      const objectifIndex = allText.indexOf('Objectif Plus') !== -1
+        ? allText.indexOf('Objectif Plus')
+        : allText.indexOf('Plus Goal');
       
       if (objectifIndex !== -1) {
-        console.log('✅ Found "Objectif Plus" section');
+        console.log('✅ Found "Objectif Plus" / "Plus Goal" section');
         const textAfterObjectif = allText.substring(objectifIndex, objectifIndex + 500);
         const matches = textAfterObjectif.match(/(\d+)\s*\/\s*(\d+)/g);
         
@@ -198,10 +200,12 @@ async function scrapeGoalNow(channelName) {
         }
       }
       
-      // Strategy 2: Look for "accumuler des points" text
-      const aideIndex = allText.indexOf('accumuler des points');
+      // Strategy 2: Look for "accumuler des points" (FR) or "Help me earn points to reach" (EN)
+      const aideIndex = allText.indexOf('accumuler des points') !== -1
+        ? allText.indexOf('accumuler des points')
+        : allText.indexOf('Help me earn points to reach');
       if (aideIndex !== -1) {
-        console.log('✅ Found "accumuler des points" section');
+        console.log('✅ Found "accumuler des points" / "Help me earn points to reach" section');
         const textAfter = allText.substring(aideIndex, aideIndex + 300);
         const matches = textAfter.match(/(\d+)\s*\/\s*(\d+)/g);
         
@@ -317,6 +321,9 @@ app.get('/api/test/:channel', verifyToken, async (req, res) => {
           const allText = document.body.innerText;
           return {
             hasObjectifPlus: allText.includes('Objectif Plus'),
+            hasPlusGoal: allText.includes('Plus Goal'),
+            hasAccumulerPoints: allText.includes('accumuler des points'),
+            hasEarnPoints: allText.includes('Help me earn points to reach'),
             goalMatches: allText.match(/(\d+)\s*\/\s*(\d+)/g),
             textPreview: allText.substring(0, 1000)
           };

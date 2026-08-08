@@ -25,8 +25,22 @@ This installs:
 - **express** - Web server
 - **puppeteer** - Scrapes the Twitch page
 - **cors** - Allows the overlay to communicate with the server
+- **pg** - Postgres client for caching goal data
 
-### Step 3: Start the Server
+### Step 3: Set Up Postgres
+Goal data is cached in a Postgres database so the scraper only runs when the
+cache is stale (default: 5 minutes). On **Railway**, a Postgres service
+automatically provides a `DATABASE_URL` env var — no setup needed.
+
+For local development, point `DATABASE_URL` at your own instance:
+
+```bash
+export DATABASE_URL=postgres://user:password@localhost:5432/twitch_goals
+```
+
+The `channel_goals` table is created automatically on startup.
+
+### Step 4: Start the Server
 ```bash
 npm start
 ```
@@ -37,7 +51,7 @@ You should see:
 📊 Get goal data: http://localhost:3000/api/goal/krankhaus
 ```
 
-### Step 4: Add to OBS
+### Step 5: Add to OBS
 1. Open OBS
 2. Create a new **Browser Source** (+ icon → Browser)
 3. Set the URL to:
@@ -86,6 +100,14 @@ overlay.html?channel=krankhaus&server=http://localhost:3000&refresh=30000
 - Puppeteer requires Chrome/Chromium to be installed
 - On Linux, you may need: `sudo apt-get install -y chromium-browser`
 - Increase timeout if pages load slowly: Edit `server.js` line 33
+
+### "Could not initialize Postgres" on startup
+- Make sure the `DATABASE_URL` env var is set (Railway sets it automatically)
+- If the server still starts, it will log DB errors but keep serving scraped data
+
+### Cache freshness
+- By default, data is considered fresh for **5 minutes** (`CACHE_TTL_MS`)
+- Set `CACHE_TTL_MS=60000` for 1-minute freshness, or `CACHE_TTL_MS=600000` for 10 minutes
 
 ---
 
@@ -174,7 +196,7 @@ CMD ["npm", "start"]
 
 - The scraper uses **Puppeteer**, which loads the full Twitch page in headless Chrome
 - First scrape takes 5-10 seconds while the page loads
-- Updates happen every 30 seconds by default
+- Results are cached in **Postgres**; rescraping only happens when the cache is older than 5 minutes
 - The overlay is transparent - it layers over your game/content
 - Works with OBS, Streamlabs, and any streaming software with browser source support
 

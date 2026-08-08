@@ -156,6 +156,26 @@
         const channelName = params.get('channel') || 'krankhaus';
         const apiToken = params.get('token') || '';
         const refreshRate = parseInt(params.get('refresh')) || 180000;
+        const barColor = params.get('color') || '';
+
+        function lighten(hex, amount) {
+            const n = parseInt(hex, 16);
+            const r = Math.min(255, ((n >> 16) & 0xff) + Math.round(255 * amount));
+            const g = Math.min(255, ((n >> 8) & 0xff) + Math.round(255 * amount));
+            const b = Math.min(255, (n & 0xff) + Math.round(255 * amount));
+            return '#' + ((r << 16) | (g << 8) | b).toString(16).padStart(6, '0');
+        }
+
+        if (barColor) {
+            const color = barColor.replace(/^#/, '');
+            if (/^[0-9a-fA-F]{6}$/.test(color)) {
+                const hex = color.toLowerCase();
+                document.getElementById('bar').style.background =
+                    `linear-gradient(90deg, ${lighten(hex, 0.35)} 0%, #${hex} 100%)`;
+            } else {
+                console.warn('Invalid color param:', barColor, '- expected hex like 000000');
+            }
+        }
 
         // Use current page's domain for API calls automatically
         const serverUrl = window.location.origin;
